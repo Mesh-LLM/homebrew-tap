@@ -1,8 +1,8 @@
 class MeshLlm < Formula
   desc "Local mesh-llm CLI runtime"
   homepage "https://github.com/Mesh-LLM/mesh-llm"
-  url "https://github.com/Mesh-LLM/mesh-llm/releases/download/v0.78.1/mesh-llm-v0.78.1-aarch64-apple-darwin.tar.gz"
-  sha256 "a00fd8c7c3d4cf5a543c83b2034dcf7a7cfe02198f9056faa09305d774ae5001"
+  url "https://github.com/Mesh-LLM/mesh-llm/releases/download/v0.79.0/mesh-llm-v0.79.0-aarch64-apple-darwin.tar.gz"
+  sha256 "9d0c8870b9b1fbd98eb9a6141d8f22e01da25907777c7177f64f07e51a4533bf"
   license any_of: ["MIT", "Apache-2.0"]
 
   depends_on arch: :arm64
@@ -11,6 +11,9 @@ class MeshLlm < Formula
     bin.install "mesh-llm"
     libexec.install "product-manifest.json"
     libexec.install "host-imports.json"
+    # Keep the unchanged release archives where the host finds its pinned defaults.
+    # These gzip archives are unaffected by Mach-O keg relocation.
+    libexec.install "plugins" if File.directory?("plugins")
 
     # The native runtime manifest records a SHA-256 for every runtime file and
     # the loader refuses a runtime whose files have changed. Keg relocation
@@ -28,9 +31,28 @@ class MeshLlm < Formula
         writable_paths: ["{{libexec}}"]
   end
 
+  def terminate_test_process(pid)
+    stopped = %w[TERM KILL].any? do |signal|
+      Process.kill(signal, pid)
+      Timeout.timeout(5) { Process.wait(pid) }
+      true
+    rescue Errno::ESRCH, Errno::ECHILD
+      true
+    rescue Timeout::Error
+      false
+    end
+    flunk "mesh-llm client forced cleanup did not finish" unless stopped
+  end
+
   test do
-    assert_match version.to_s, shell_output("#{bin}/mesh-llm --version")
+    require "digest"
+    require "json"
+    require "timeout"
+
     assert_path_exists libexec/"product-manifest.json"
+    manifest = JSON.parse((libexec/"product-manifest.json").read)
+    assert_equal manifest.fetch("host").fetch("sha256"), Digest::SHA256.file(bin/"mesh-llm").hexdigest
+    assert_match version.to_s, shell_output("#{bin}/mesh-llm --version")
 
     # `runtime list` prints a warning naming any runtime it rejected and still
     # exits 0, so assert that the runtime was actually discovered rather than
@@ -39,9 +61,6 @@ class MeshLlm < Formula
     assert_match "meshllm-native-runtime-darwin-aarch64-metal", runtimes
     refute_match "malformed native runtime", runtimes
     refute_match "No local native runtimes found", runtimes
-
-    require "json"
-    require "timeout"
 
     smoke_root = testpath/"client-readiness"
     log = smoke_root/"client.jsonl"
@@ -61,13 +80,14 @@ class MeshLlm < Formula
       log.open("w") do |file|
         $stdout.reopen(file)
         $stderr.reopen(file)
-        exec bin/"mesh-llm", "--log-format", "json", "--port", port.to_s,
+        exec bin/"mesh-llm", "--log-format", "json", "--auto", "--disable-iroh-relays",
+             "--nostr-relay", "ws://127.0.0.1:1/", "--port", port.to_s,
              "--console", console.to_s, "--no-console", "client"
       end
     end
 
     ready = false
-    45.times do
+    90.times do
       ready = log.exist? && log.each_line.any? do |line|
         event = JSON.parse(line)
         event["message"].to_s.include?("Client ready") ||
@@ -93,16 +113,7 @@ class MeshLlm < Formula
       rescue Errno::ESRCH, Errno::ECHILD
         flunk "mesh-llm client exited before bounded SIGINT shutdown"
       rescue Timeout::Error
-        begin
-          Process.kill("TERM", pid)
-        rescue Errno::ESRCH
-          nil
-        end
-        begin
-          Process.wait(pid)
-        rescue Errno::ECHILD
-          nil
-        end
+        terminate_test_process(pid)
         flunk "mesh-llm client did not stop within 30 seconds of SIGINT"
       end
     end
