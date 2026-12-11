@@ -1,8 +1,8 @@
 class MeshLlm < Formula
   desc "Local mesh-llm CLI runtime"
   homepage "https://github.com/Mesh-LLM/mesh-llm"
-  url "https://github.com/Mesh-LLM/mesh-llm/releases/download/v0.80.0/mesh-llm-v0.80.0-aarch64-apple-darwin.tar.gz"
-  sha256 "2cb54cf7569e983149c08386fadf3be8e8420a7e9d43d3b8729fa21c6ad6fab9"
+  url "https://github.com/Mesh-LLM/mesh-llm/releases/download/v0.81.0/mesh-llm-v0.81.0-aarch64-apple-darwin.tar.gz"
+  sha256 "4abfdc21ae06dbad9814a98fea5dc262b712cf982260b095d49106707f1f29fb"
   license any_of: ["MIT", "Apache-2.0"]
 
   depends_on arch: :arm64
@@ -31,19 +31,6 @@ class MeshLlm < Formula
         writable_paths: ["{{libexec}}"]
   end
 
-  def terminate_test_process(pid)
-    stopped = %w[TERM KILL].any? do |signal|
-      Process.kill(signal, pid)
-      Timeout.timeout(5) { Process.wait(pid) }
-      true
-    rescue Errno::ESRCH, Errno::ECHILD
-      true
-    rescue Timeout::Error
-      false
-    end
-    flunk "mesh-llm client forced cleanup did not finish" unless stopped
-  end
-
   test do
     require "digest"
     require "json"
@@ -58,7 +45,7 @@ class MeshLlm < Formula
     # exits 0, so assert that the runtime was actually discovered rather than
     # matching text that a rejection also prints.
     runtimes = shell_output("#{bin}/mesh-llm runtime list")
-    assert_match "meshllm-native-runtime-darwin-aarch64-metal", runtimes
+    assert_match manifest.fetch("runtime").fetch("id"), runtimes
     refute_match "malformed native runtime", runtimes
     refute_match "No local native runtimes found", runtimes
 
@@ -103,7 +90,10 @@ class MeshLlm < Formula
     end
 
     begin
-      flunk "mesh-llm client did not reach Client ready: #{log.exist? ? log.read : "no log"}" unless ready
+      unless ready
+        client_log = log.exist? ? log.read : "no log"
+        flunk "mesh-llm client did not reach Client ready: #{client_log}"
+      end
       assert Process.kill(0, pid), "mesh-llm client exited after readiness"
     ensure
       begin
@@ -113,7 +103,16 @@ class MeshLlm < Formula
       rescue Errno::ESRCH, Errno::ECHILD
         flunk "mesh-llm client exited before bounded SIGINT shutdown"
       rescue Timeout::Error
-        terminate_test_process(pid)
+        stopped = %w[TERM KILL].any? do |signal|
+          Process.kill(signal, pid)
+          Timeout.timeout(5) { Process.wait(pid) }
+          true
+        rescue Errno::ESRCH, Errno::ECHILD
+          true
+        rescue Timeout::Error
+          false
+        end
+        flunk "mesh-llm client forced cleanup did not finish" unless stopped
         flunk "mesh-llm client did not stop within 30 seconds of SIGINT"
       end
     end
